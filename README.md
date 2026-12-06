@@ -2,7 +2,10 @@
 
 Windows 本機麥克風語音轉文字，使用 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)，辨識全程在本機執行，**執行時不需連網**。
 
-## 使用
+## 免安裝 Python（推薦）
+到 [Releases](../../releases) 下載 `Voice2txt-windows.zip`，解壓縮後雙擊 `Voice2txt\Voice2txt.exe` 即可，已內含 small 模型，**完全離線**。
+
+## 從原始碼執行
 1. 安裝 Python 3.10+（勾選 Add to PATH）
 2. 雙擊 `run.bat`（首次會安裝套件並於第一次辨識時下載模型，之後可完全離線）
 3. 選模型／語言／麥克風 → 按「開始錄音」
