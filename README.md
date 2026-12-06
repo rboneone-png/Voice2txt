@@ -1,2 +1,23 @@
 # Voice2txt
-Voice2txt
+
+Windows 本機麥克風語音轉文字，使用 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)，辨識全程在本機執行，**執行時不需連網**。
+
+## 使用
+1. 安裝 Python 3.10+（勾選 Add to PATH）
+2. 雙擊 `run.bat`（首次會安裝套件並於第一次辨識時下載模型，之後可完全離線）
+3. 選模型／語言／麥克風 → 按「開始錄音」
+4. 文字即時顯示，並自動存到 `transcripts/時間.txt`（UTF-8）
+
+## 完全離線部署
+在有網路的電腦跑過一次，把 `models/` 資料夾連同程式複製到目標電腦即可。
+
+## 模型
+| 模型 | 大小 | 速度 | 準確度 |
+|---|---|---|---|
+| tiny | ~75MB | 最快 | 低 |
+| base | ~150MB | 快 | 中 |
+| small | ~480MB | 中（建議） | 佳 |
+| medium | ~1.5GB | 慢 | 最佳 |
+
+## 打包 exe（選用）
+先執行過 `run.bat`，再執行 `build_exe.bat`。

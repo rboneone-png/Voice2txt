@@ -1,0 +1,8 @@
+__pycache__/
+.venv/
+models/*
+!models/.gitkeep
+transcripts/
+dist/
+build/
+*.spec
