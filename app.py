@@ -170,7 +170,11 @@ class App:
     def load_model(self, name):
         from faster_whisper import WhisperModel
         if self.model_name != name:
-            self.model = WhisperModel(name, device="cpu", compute_type="int8", download_root=MODEL_DIR)
+            local = os.path.join(MODEL_DIR, name)
+            if not os.path.exists(os.path.join(local, "model.bin")):
+                from huggingface_hub import snapshot_download
+                snapshot_download(f"Systran/faster-whisper-{name}", local_dir=local)
+            self.model = WhisperModel(local, device="cpu", compute_type="int8")
             self.model_name = name
 
     def worker(self):

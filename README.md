@@ -5,7 +5,7 @@ Windows 本機麥克風語音轉文字，使用 [faster-whisper](https://github.
 ## 免安裝 Python（推薦）
 到 [Releases](../../releases) 下載：
 1. `Voice2txt-app.zip`（程式，解壓縮）
-2. `Voice2txt-model-small.zip`（模型，只需下載一次；解壓縮後把 `models` 資料夾放進 `Voice2txt` 資料夾）
+2. `Voice2txt-model-small.zip`（模型，只需下載一次；解壓縮後把 `models` 資料夾放進 `Voice2txt` 資料夾（內含 `small` 子資料夾））
 3. 雙擊 `Voice2txt\Voice2txt.exe`
 
 模型沒放的話，第一次辨識會自動下載（需連網）。
