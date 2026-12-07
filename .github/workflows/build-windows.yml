@@ -39,7 +39,7 @@ jobs:
           pyinstaller --noconsole --onedir --name Voice2txt `
             --collect-all faster_whisper --collect-all ctranslate2 `
             --collect-all onnxruntime --collect-all av --collect-all tokenizers `
-            --collect-all pyaudiowpatch app.py
+            --collect-all pyaudiowpatch --collect-all soundcard --collect-all cffi app.py
       - name: Package
         shell: pwsh
         run: |
