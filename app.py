@@ -88,20 +88,43 @@ def open_loopback(q):
     log(f"loopback: found {dev['name']} rate={rate} ch={ch}; opening stream")
     feed = make_feeder(q, rate)
     cnt = {"n": 0}
+    fmt = {"v": pa.paInt16}
 
     def cb(data, frames, t, status):
         try:
             cnt["n"] += 1
             if cnt["n"] in (1, 100):
                 log(f"loopback callback #{cnt['n']} bytes={len(data)} frames={frames}")
-            feed(np.frombuffer(data, dtype=np.float32).reshape(-1, ch).mean(axis=1))
+            if fmt["v"] == pa.paInt16:
+                x = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+            else:
+                x = np.frombuffer(data, dtype=np.float32)
+            feed(x.reshape(-1, ch).mean(axis=1))
         except Exception as e:
             log(traceback.format_exc())
-            log(f"loopback cb error: {e!r}")
         return (None, pa.paContinue)
 
-    stream = p.open(format=pa.paFloat32, channels=ch, rate=rate, input=True,
-                    input_device_index=dev["index"], frames_per_buffer=int(rate * 0.03), stream_callback=cb)
+    # 官方範例用 Int16；依序嘗試多種格式/緩衝設定，並記錄每次結果
+    stream, last = None, None
+    for f, name in ((pa.paInt16, "int16"), (pa.paFloat32, "float32")):
+        for fpb in (int(rate * 0.03), 0):
+            try:
+                fmt["v"] = f
+                kw = dict(format=f, channels=ch, rate=rate, input=True,
+                          input_device_index=dev["index"], stream_callback=cb)
+                if fpb:
+                    kw["frames_per_buffer"] = fpb
+                stream = p.open(**kw)
+                log(f"loopback: opened with {name}, frames_per_buffer={fpb or 'default'}")
+                break
+            except Exception as e:
+                last = e
+                log(f"loopback: open failed with {name}, fpb={fpb or 'default'}: {e!r}")
+        if stream:
+            break
+    if not stream:
+        p.terminate()
+        raise last
 
     def close():
         stream.stop_stream(); stream.close(); p.terminate()
