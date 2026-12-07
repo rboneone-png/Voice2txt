@@ -27,23 +27,51 @@ MODELS = ["tiny", "base", "small", "medium"]
 LANGS = {"自動偵測": None, "中文": "zh", "English": "en", "日本語": "ja"}
 
 
-def open_loopback(q):
-    """擷取系統播放的聲音 (WASAPI loopback)，輸出 16k 單聲道 BLOCK 大小區塊。"""
-    import pyaudiowpatch as pa
-    p = pa.PyAudio()
-    dev = p.get_default_wasapi_loopback()
-    rate, ch = int(dev["defaultSampleRate"]), int(dev["maxInputChannels"])
+def make_feeder(q, rate):
+    """把任意取樣率的單聲道音訊轉成 16k，切成 BLOCK 大小放進 q。"""
     state = {"buf": np.zeros(0, dtype=np.float32)}
 
-    def cb(data, frames, t, status):
-        x = np.frombuffer(data, dtype=np.float32).reshape(-1, ch).mean(axis=1)
-        n = int(len(x) * SAMPLE_RATE / rate)
-        x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+    def feed(x):
+        x = np.asarray(x, dtype=np.float32)
+        if rate != SAMPLE_RATE:
+            n = max(1, int(len(x) * SAMPLE_RATE / rate))
+            x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
         b = np.concatenate([state["buf"], x])
         while len(b) >= BLOCK:
             q.put(b[:BLOCK].copy())
             b = b[BLOCK:]
         state["buf"] = b
+    return feed
+
+
+def open_mic(q, idx):
+    """以裝置原生取樣率開啟麥克風（避免 MME 不支援 16k 的錯誤）。"""
+    info = sd.query_devices(idx if idx is not None else sd.default.device[0])
+    rate = int(info["default_samplerate"])
+    feed = make_feeder(q, rate)
+    last = None
+    for ch in sorted({1, min(2, int(info["max_input_channels"]))}):
+        try:
+            stream = sd.InputStream(samplerate=rate, channels=ch, dtype="float32", device=idx,
+                                    blocksize=int(rate * 0.03),
+                                    callback=lambda d, f, t, s: feed(d.mean(axis=1)))
+            stream.start()
+            return lambda: (stream.stop(), stream.close())
+        except Exception as e:
+            last = e
+    raise last
+
+
+def open_loopback(q):
+    """擷取系統播放的聲音 (WASAPI loopback)。"""
+    import pyaudiowpatch as pa
+    p = pa.PyAudio()
+    dev = p.get_default_wasapi_loopback()
+    rate, ch = int(dev["defaultSampleRate"]), int(dev["maxInputChannels"])
+    feed = make_feeder(q, rate)
+
+    def cb(data, frames, t, status):
+        feed(np.frombuffer(data, dtype=np.float32).reshape(-1, ch).mean(axis=1))
         return (None, pa.paContinue)
 
     stream = p.open(format=pa.paFloat32, channels=ch, rate=rate, input=True,
@@ -188,9 +216,6 @@ class App:
         prompt = "以下是繁體中文的句子。" if (lang in (None, "zh") and self.trad_var.get()) else None
         self.root.after(0, lambda: self.status.set("聆聽中…"))
 
-        def cb(indata, frames, t, status):
-            self.audio_q.put(indata[:, 0].copy())
-
         buf, speech, silence = [], False, 0
         pre = []  # 語音前保留少量音訊
         loop = self.src_var.get().startswith("系統")
@@ -207,9 +232,7 @@ class App:
             if loop:
                 close = open_loopback(self.audio_q)
             else:
-                stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, blocksize=BLOCK, dtype="float32", device=idx, callback=cb)
-                stream.start()
-                close = lambda: (stream.stop(), stream.close())
+                close = open_mic(self.audio_q, idx)
             try:
                 while self.running:
                     try:
