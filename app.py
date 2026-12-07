@@ -2,6 +2,7 @@
 使用 faster-whisper 於本機辨識，不需連網（首次需下載模型一次，之後完全離線）。
 """
 import json
+import traceback
 import os
 import queue
 import sys
@@ -70,20 +71,33 @@ def open_mic(q, idx):
             stream.start()
             return lambda: (stream.stop(), stream.close())
         except Exception as e:
+            log(traceback.format_exc())
             last = e
     raise last
 
 
 def open_loopback(q):
     """擷取系統播放的聲音 (WASAPI loopback)。"""
+    log("loopback: import pyaudiowpatch")
     import pyaudiowpatch as pa
+    log("loopback: PyAudio()")
     p = pa.PyAudio()
+    log("loopback: get_default_wasapi_loopback()")
     dev = p.get_default_wasapi_loopback()
     rate, ch = int(dev["defaultSampleRate"]), int(dev["maxInputChannels"])
+    log(f"loopback: found {dev['name']} rate={rate} ch={ch}; opening stream")
     feed = make_feeder(q, rate)
+    cnt = {"n": 0}
 
     def cb(data, frames, t, status):
-        feed(np.frombuffer(data, dtype=np.float32).reshape(-1, ch).mean(axis=1))
+        try:
+            cnt["n"] += 1
+            if cnt["n"] in (1, 100):
+                log(f"loopback callback #{cnt['n']} bytes={len(data)} frames={frames}")
+            feed(np.frombuffer(data, dtype=np.float32).reshape(-1, ch).mean(axis=1))
+        except Exception as e:
+            log(traceback.format_exc())
+            log(f"loopback cb error: {e!r}")
         return (None, pa.paContinue)
 
     stream = p.open(format=pa.paFloat32, channels=ch, rate=rate, input=True,
@@ -217,6 +231,7 @@ class App:
             subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000)
             self.root.after(0, self.on_close)
         except Exception as e:
+            log(traceback.format_exc())
             self.root.after(0, lambda: (self.status.set("更新失敗"), messagebox.showerror("更新失敗", f"{e}\n（更新需要連網）")))
 
     # ---------- 背景工作 ----------
@@ -234,6 +249,7 @@ class App:
         try:
             self.load_model(self.model_var.get())
         except Exception as e:
+            log(traceback.format_exc())
             self.root.after(0, lambda: (messagebox.showerror("模型載入失敗", f"{e}\n\n首次使用請連網下載模型，或把模型放到 models 資料夾。"), self.stop()))
             return
         idx = next((i for i, n in self.devs if n == self.dev_var.get()), None)
@@ -300,6 +316,7 @@ class App:
             finally:
                 close()
         except Exception as e:
+            log(traceback.format_exc())
             self.root.after(0, lambda: (messagebox.showerror("音訊錯誤", str(e)), self.stop()))
 
     def transcribe(self, audio, lang, prompt):
