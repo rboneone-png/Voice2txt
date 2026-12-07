@@ -15,7 +15,6 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
-import sounddevice as sd
 
 VERSION = "dev"
 REPO = "rboneone-png/Voice2txt"
@@ -57,80 +56,97 @@ def make_feeder(q, rate):
     return feed
 
 
-def open_mic(q, idx):
-    """以裝置原生取樣率開啟麥克風（避免 MME 不支援 16k 的錯誤）。"""
-    info = sd.query_devices(idx if idx is not None else sd.default.device[0])
-    rate = int(info["default_samplerate"])
-    feed = make_feeder(q, rate)
-    last = None
-    for ch in sorted({1, min(2, int(info["max_input_channels"]))}):
+def _devices(p, pa):
+    for i in range(p.get_device_count()):
+        yield p.get_device_info_by_index(i)
+
+
+def list_mics():
+    """列出可用麥克風 (index, 名稱)；偏好 WASAPI 以避免重複項目。"""
+    import pyaudiowpatch as pa
+    p = pa.PyAudio()
+    try:
+        devs = list(_devices(p, pa))
+        for d in devs:
+            log(f"device #{d['index']} {d['name']!r} api={d['hostApi']} in={d['maxInputChannels']} "
+                f"rate={d['defaultSampleRate']} loopback={d.get('isLoopbackDevice')}")
+        ins = [d for d in devs if d["maxInputChannels"] > 0 and not d.get("isLoopbackDevice")]
         try:
-            stream = sd.InputStream(samplerate=rate, channels=ch, dtype="float32", device=idx,
-                                    blocksize=int(rate * 0.03),
-                                    callback=lambda d, f, t, s: feed(d.mean(axis=1)))
-            stream.start()
-            return lambda: (stream.stop(), stream.close())
-        except Exception as e:
-            log(traceback.format_exc())
-            last = e
-    raise last
+            wasapi = p.get_host_api_info_by_type(pa.paWASAPI)["index"]
+            w = [d for d in ins if d["hostApi"] == wasapi]
+            ins = w or ins
+        except Exception:
+            pass
+        return [(d["index"], d["name"]) for d in ins]
+    finally:
+        p.terminate()
+
+
+def _open_any(p, pa, devs, q, label):
+    """依序嘗試裝置/聲道/格式/緩衝組合，回傳 close()。每次失敗都記錄。"""
+    last = None
+    for dev in devs:
+        rate = int(dev["defaultSampleRate"])
+        mx = int(dev["maxInputChannels"])
+        feed = make_feeder(q, rate)
+        for ch in dict.fromkeys([mx, min(2, mx), 1]):
+            for f, name in ((pa.paInt16, "int16"), (pa.paFloat32, "float32")):
+                for fpb in (int(rate * 0.03), 0):
+                    cnt = {"n": 0}
+
+                    def cb(data, frames, t, status, f=f, ch=ch, cnt=cnt):
+                        try:
+                            cnt["n"] += 1
+                            if cnt["n"] in (1, 100):
+                                log(f"{label} callback #{cnt['n']} bytes={len(data)} frames={frames}")
+                            if f == pa.paInt16:
+                                x = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+                            else:
+                                x = np.frombuffer(data, dtype=np.float32)
+                            feed(x.reshape(-1, ch).mean(axis=1))
+                        except Exception:
+                            log(traceback.format_exc())
+                        return (None, pa.paContinue)
+
+                    try:
+                        kw = dict(format=f, channels=ch, rate=rate, input=True,
+                                  input_device_index=dev["index"], stream_callback=cb)
+                        if fpb:
+                            kw["frames_per_buffer"] = fpb
+                        stream = p.open(**kw)
+                        log(f"{label}: opened {dev['name']!r} {name} ch={ch} rate={rate} fpb={fpb or 'default'}")
+
+                        def close(stream=stream):
+                            stream.stop_stream(); stream.close(); p.terminate()
+                        close.device = dev["name"]
+                        return close
+                    except Exception as e:
+                        last = e
+                        log(f"{label}: open failed {dev['name']!r} {name} ch={ch} fpb={fpb or 'default'}: {e!r}")
+    p.terminate()
+    raise last or RuntimeError("找不到可用的音訊裝置")
+
+
+def open_mic(q, idx):
+    import pyaudiowpatch as pa
+    p = pa.PyAudio()
+    dev = p.get_device_info_by_index(idx) if idx is not None else p.get_default_input_device_info()
+    return _open_any(p, pa, [dev], q, "mic")
 
 
 def open_loopback(q):
-    """擷取系統播放的聲音 (WASAPI loopback)。"""
-    log("loopback: import pyaudiowpatch")
+    """擷取系統播放的聲音 (WASAPI loopback)。預設輸出裝置失敗時，依序試其他 loopback 裝置。"""
     import pyaudiowpatch as pa
-    log("loopback: PyAudio()")
     p = pa.PyAudio()
-    log("loopback: get_default_wasapi_loopback()")
-    dev = p.get_default_wasapi_loopback()
-    rate, ch = int(dev["defaultSampleRate"]), int(dev["maxInputChannels"])
-    log(f"loopback: found {dev['name']} rate={rate} ch={ch}; opening stream")
-    feed = make_feeder(q, rate)
-    cnt = {"n": 0}
-    fmt = {"v": pa.paInt16}
-
-    def cb(data, frames, t, status):
-        try:
-            cnt["n"] += 1
-            if cnt["n"] in (1, 100):
-                log(f"loopback callback #{cnt['n']} bytes={len(data)} frames={frames}")
-            if fmt["v"] == pa.paInt16:
-                x = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
-            else:
-                x = np.frombuffer(data, dtype=np.float32)
-            feed(x.reshape(-1, ch).mean(axis=1))
-        except Exception as e:
-            log(traceback.format_exc())
-        return (None, pa.paContinue)
-
-    # 官方範例用 Int16；依序嘗試多種格式/緩衝設定，並記錄每次結果
-    stream, last = None, None
-    for f, name in ((pa.paInt16, "int16"), (pa.paFloat32, "float32")):
-        for fpb in (int(rate * 0.03), 0):
-            try:
-                fmt["v"] = f
-                kw = dict(format=f, channels=ch, rate=rate, input=True,
-                          input_device_index=dev["index"], stream_callback=cb)
-                if fpb:
-                    kw["frames_per_buffer"] = fpb
-                stream = p.open(**kw)
-                log(f"loopback: opened with {name}, frames_per_buffer={fpb or 'default'}")
-                break
-            except Exception as e:
-                last = e
-                log(f"loopback: open failed with {name}, fpb={fpb or 'default'}: {e!r}")
-        if stream:
-            break
-    if not stream:
-        p.terminate()
-        raise last
-
-    def close():
-        stream.stop_stream(); stream.close(); p.terminate()
-    log(f"loopback device={dev['name']} rate={rate} ch={ch}")
-    close.device = dev["name"]
-    return close
+    devs = []
+    try:
+        devs.append(p.get_default_wasapi_loopback())
+    except Exception:
+        log(traceback.format_exc())
+    for d in p.get_loopback_device_info_generator():
+        if not any(d["index"] == x["index"] for x in devs):
+            devs.append(d)
+    return _open_any(p, pa, devs, q, "loopback")
 
 
 class App:
@@ -162,7 +178,7 @@ class App:
         src_cb.grid(row=2, column=1, columnspan=2, sticky="w", padx=4)
         src_cb.bind("<<ComboboxSelected>>", lambda e: self.mic_cb.config(state="disabled" if self.src_var.get().startswith("系統") else "readonly"))
         ttk.Label(top, text="麥克風").grid(row=1, column=0, pady=6)
-        self.devs = [(i, d["name"]) for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
+        self.devs = list_mics()
         self.dev_var = tk.StringVar(value=self.devs[0][1] if self.devs else "")
         self.mic_cb = ttk.Combobox(top, textvariable=self.dev_var, values=[n for _, n in self.devs], width=50, state="readonly")
         self.mic_cb.grid(row=1, column=1, columnspan=4, sticky="w", padx=4)
@@ -298,9 +314,9 @@ class App:
         try:
             if loop:
                 close = open_loopback(self.audio_q)
-                self.root.after(0, lambda n=close.device: self.status.set(f"擷取：{n}"))
             else:
                 close = open_mic(self.audio_q, idx)
+            self.root.after(0, lambda n=close.device: self.status.set(f"擷取：{n}"))
             try:
                 while self.running:
                     try:
