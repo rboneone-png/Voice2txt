@@ -134,8 +134,7 @@ def open_mic(q, idx):
     return _open_any(p, pa, [dev], q, "mic")
 
 
-def open_loopback(q):
-    """擷取系統播放的聲音 (WASAPI loopback)。預設輸出裝置失敗時，依序試其他 loopback 裝置。"""
+def _open_loopback_pa(q):
     import pyaudiowpatch as pa
     p = pa.PyAudio()
     devs = []
@@ -146,7 +145,57 @@ def open_loopback(q):
     for d in p.get_loopback_device_info_generator():
         if not any(d["index"] == x["index"] for x in devs):
             devs.append(d)
+    log("loopback candidates: " + "; ".join(f"#{d['index']} {d['name']!r}" for d in devs))
     return _open_any(p, pa, devs, q, "loopback")
+
+
+def _open_loopback_sc(q):
+    """備援：用 soundcard 套件（直接呼叫 WASAPI，由 Windows 轉成 16k 單聲道）。"""
+    stop, ready, err, info = threading.Event(), threading.Event(), [], {}
+
+    def run():
+        try:
+            import soundcard as sc
+            spk = sc.default_speaker()
+            mic = sc.get_microphone(id=str(spk.name), include_loopback=True)
+            info["name"] = spk.name
+            log(f"soundcard: speaker={spk.name!r}")
+            with mic.recorder(samplerate=SAMPLE_RATE, channels=1, blocksize=BLOCK) as rec:
+                log("soundcard: recording")
+                ready.set()
+                while not stop.is_set():
+                    data = rec.record(numframes=BLOCK)
+                    if stop.is_set():
+                        break
+                    q.put(np.asarray(data, dtype=np.float32).reshape(len(data), -1)[:, 0].copy())
+        except Exception:
+            err.append(traceback.format_exc())
+            log("soundcard error: " + err[-1])
+        finally:
+            ready.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    ready.wait(15)
+    if err or "name" not in info:
+        stop.set()
+        raise RuntimeError("soundcard 擷取失敗：" + (err[-1].strip().splitlines()[-1] if err else "逾時"))
+
+    def close():
+        stop.set()
+    close.device = info["name"] + "（soundcard）"
+    return close
+
+
+def open_loopback(q):
+    """擷取系統播放的聲音。先用 PyAudioWPatch，失敗再用 soundcard。"""
+    try:
+        return _open_loopback_pa(q)
+    except Exception as e1:
+        log(f"PyAudioWPatch loopback failed: {e1!r}; trying soundcard")
+        try:
+            return _open_loopback_sc(q)
+        except Exception as e2:
+            raise RuntimeError(f"系統音訊擷取失敗。\nPyAudioWPatch：{e1}\nsoundcard：{e2}")
 
 
 class App:
@@ -301,7 +350,12 @@ class App:
         loop = self.src_var.get().startswith("系統")
         last = time.time()
         floor, nblk, t0, peak = None, 0, time.time(), 0.0
-        log(f"start source={self.src_var.get()} lang={lang}")
+        log(f"start {VERSION} source={self.src_var.get()} lang={lang}")
+        try:
+            import pyaudiowpatch as _pa
+            log(f"pyaudiowpatch {getattr(_pa, '__version__', '?')}")
+        except Exception:
+            pass
 
         def flush():
             nonlocal buf, speech, silence
