@@ -123,6 +123,14 @@ class App:
         self.status = tk.StringVar(value="就緒")
         ttk.Label(bar, textvariable=self.status).pack(side="right")
 
+        lv = ttk.Frame(root, padding=(8, 4))
+        lv.pack(fill="x")
+        ttk.Label(lv, text="音量").pack(side="left")
+        self.level = ttk.Progressbar(lv, maximum=100, length=300)
+        self.level.pack(side="left", padx=6)
+        self.info = tk.StringVar(value="")
+        ttk.Label(lv, textvariable=self.info).pack(side="left")
+
         self.text = tk.Text(root, wrap="word", font=("Microsoft JhengHei", 12))
         self.text.pack(fill="both", expand=True, padx=8, pady=8)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -220,6 +228,7 @@ class App:
         pre = []  # 語音前保留少量音訊
         loop = self.src_var.get().startswith("系統")
         last = time.time()
+        floor, nblk = None, 0
 
         def flush():
             nonlocal buf, speech, silence
@@ -243,7 +252,15 @@ class App:
                         if speech and time.time() - last > 0.8:
                             flush()
                         continue
-                    loud = float(np.sqrt(np.mean(blk ** 2))) > (0.004 if loop else 0.012)
+                    rms = float(np.sqrt(np.mean(blk ** 2)))
+                    # 自動適應環境噪音：噪音底 = 近期最小音量
+                    floor = rms if floor is None else (min(floor * 1.002, rms) if rms < floor else floor * 1.002)
+                    thr = max(0.003, floor * 3)
+                    loud = rms > thr
+                    nblk += 1
+                    if nblk % 5 == 0:
+                        lvl = min(100, int(rms / 0.1 * 100))
+                        self.root.after(0, lambda v=lvl, t=thr: (self.level.config(value=v), self.info.set(f"門檻 {t:.3f}")))
                     if loud:
                         if not speech:
                             buf = pre[-8:]
@@ -263,7 +280,9 @@ class App:
             self.root.after(0, lambda: (messagebox.showerror("音訊錯誤", str(e)), self.stop()))
 
     def transcribe(self, audio, lang, prompt):
-        segs, _ = self.model.transcribe(audio, language=lang, initial_prompt=prompt, vad_filter=True, beam_size=1)
+        peak = float(np.max(np.abs(audio))) or 1e-3
+        audio = np.clip(audio * min(0.6 / peak, 30.0), -1, 1).astype(np.float32)  # 放大過小的聲音
+        segs, _ = self.model.transcribe(audio, language=lang, initial_prompt=prompt, vad_filter=False, beam_size=1)
         text = "".join(s.text for s in segs).strip()
         if text:
             line = f"[{time.strftime('%H:%M:%S')}] {text}"
