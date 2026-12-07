@@ -21,10 +21,19 @@ REPO = "rboneone-png/Voice2txt"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0] if getattr(sys, "frozen", False) else __file__))
 MODEL_DIR = os.path.join(BASE_DIR, "models")
 OUT_DIR = os.path.join(BASE_DIR, "transcripts")
+LOG_PATH = os.path.join(BASE_DIR, "voice2txt.log")
 SAMPLE_RATE = 16000
 BLOCK = 480  # 30ms
 MODELS = ["tiny", "base", "small", "medium"]
 LANGS = {"自動偵測": None, "中文": "zh", "English": "en", "日本語": "ja"}
+
+
+def log(msg):
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%H:%M:%S} {msg}\n")
+    except Exception:
+        pass
 
 
 def make_feeder(q, rate):
@@ -32,6 +41,7 @@ def make_feeder(q, rate):
     state = {"buf": np.zeros(0, dtype=np.float32)}
 
     def feed(x):
+      try:
         x = np.asarray(x, dtype=np.float32)
         if rate != SAMPLE_RATE:
             n = max(1, int(len(x) * SAMPLE_RATE / rate))
@@ -41,6 +51,8 @@ def make_feeder(q, rate):
             q.put(b[:BLOCK].copy())
             b = b[BLOCK:]
         state["buf"] = b
+      except Exception as e:  # PortAudio callback 內的例外會被吞掉，改記錄
+        log(f"feed error: {e!r}")
     return feed
 
 
@@ -79,6 +91,7 @@ def open_loopback(q):
 
     def close():
         stream.stop_stream(); stream.close(); p.terminate()
+    log(f"loopback device={dev['name']} rate={rate} ch={ch}")
     close.device = dev["name"]
     return close
 
@@ -108,11 +121,14 @@ class App:
 
         ttk.Label(top, text="來源").grid(row=2, column=0)
         self.src_var = tk.StringVar(value="麥克風")
-        ttk.Combobox(top, textvariable=self.src_var, values=["麥克風", "系統音訊(YouTube等)"], width=18, state="readonly").grid(row=2, column=1, columnspan=2, sticky="w", padx=4)
+        src_cb = ttk.Combobox(top, textvariable=self.src_var, values=["麥克風", "系統音訊(YouTube等)"], width=18, state="readonly")
+        src_cb.grid(row=2, column=1, columnspan=2, sticky="w", padx=4)
+        src_cb.bind("<<ComboboxSelected>>", lambda e: self.mic_cb.config(state="disabled" if self.src_var.get().startswith("系統") else "readonly"))
         ttk.Label(top, text="麥克風").grid(row=1, column=0, pady=6)
         self.devs = [(i, d["name"]) for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
         self.dev_var = tk.StringVar(value=self.devs[0][1] if self.devs else "")
-        ttk.Combobox(top, textvariable=self.dev_var, values=[n for _, n in self.devs], width=50, state="readonly").grid(row=1, column=1, columnspan=4, sticky="w", padx=4)
+        self.mic_cb = ttk.Combobox(top, textvariable=self.dev_var, values=[n for _, n in self.devs], width=50, state="readonly")
+        self.mic_cb.grid(row=1, column=1, columnspan=4, sticky="w", padx=4)
 
         bar = ttk.Frame(root, padding=(8, 0))
         bar.pack(fill="x")
@@ -229,12 +245,14 @@ class App:
         pre = []  # 語音前保留少量音訊
         loop = self.src_var.get().startswith("系統")
         last = time.time()
-        floor, nblk = None, 0
+        floor, nblk, t0, peak = None, 0, time.time(), 0.0
+        log(f"start source={self.src_var.get()} lang={lang}")
 
         def flush():
             nonlocal buf, speech, silence
             audio = np.concatenate(buf)
             buf, speech, silence = [], False, 0
+            log(f"segment {len(audio)/SAMPLE_RATE:.1f}s")
             if len(audio) > SAMPLE_RATE * 0.4:
                 self.transcribe(audio, lang, prompt)
 
@@ -250,6 +268,8 @@ class App:
                         blk = self.audio_q.get(timeout=0.2)
                         last = time.time()
                     except queue.Empty:
+                        if nblk == 0 and time.time() - t0 > 3:
+                            self.root.after(0, lambda: self.status.set("⚠ 3 秒內沒收到任何音訊資料（見 voice2txt.log）"))
                         # 系統音訊靜音時不會有資料，逾時也要斷句
                         if speech and time.time() - last > 0.8:
                             flush()
@@ -260,9 +280,10 @@ class App:
                     thr = min(max(0.003, floor * 3), 0.02)
                     loud = rms > thr
                     nblk += 1
+                    peak = max(peak, rms)
                     if nblk % 5 == 0:
                         lvl = min(100, int(rms / 0.1 * 100))
-                        self.root.after(0, lambda v=lvl, t=thr: (self.level.config(value=v), self.info.set(f"門檻 {t:.3f}")))
+                        self.root.after(0, lambda v=lvl, t=thr, nblk=nblk, peak=peak: (self.level.config(value=v), self.info.set(f"門檻 {t:.3f} 區塊 {nblk} 最大 {peak:.3f}")))
                     if loud:
                         if not speech:
                             buf = pre[-8:]
@@ -286,6 +307,7 @@ class App:
         audio = np.clip(audio * min(0.6 / peak, 30.0), -1, 1).astype(np.float32)  # 放大過小的聲音
         segs, _ = self.model.transcribe(audio, language=lang, initial_prompt=prompt, vad_filter=False, beam_size=1)
         text = "".join(s.text for s in segs).strip()
+        log(f"result: {text!r}")
         if text:
             line = f"[{time.strftime('%H:%M:%S')}] {text}"
             with open(self.out_path, "a", encoding="utf-8") as f:
