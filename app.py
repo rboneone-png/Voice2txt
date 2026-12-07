@@ -186,6 +186,25 @@ def _open_loopback_sc(q):
     return close
 
 
+def _open_stereo_mix(q):
+    """最後備援：使用「立體聲混音」輸入裝置（若有啟用）。"""
+    import pyaudiowpatch as pa
+    p = pa.PyAudio()
+    keys = ("立體聲混音", "立体声混音", "stereo mix", "what u hear", "wave out mix")
+    devs = [d for d in _devices(p, pa) if d["maxInputChannels"] > 0 and any(k in d["name"].lower() for k in keys)]
+    wasapi = None
+    try:
+        wasapi = p.get_host_api_info_by_type(pa.paWASAPI)["index"]
+    except Exception:
+        pass
+    devs.sort(key=lambda d: d["hostApi"] != wasapi)
+    if not devs:
+        p.terminate()
+        raise RuntimeError("找不到立體聲混音裝置")
+    log("stereo mix candidates: " + "; ".join(f"#{d['index']} {d['name']!r}" for d in devs))
+    return _open_any(p, pa, devs, q, "stereomix")
+
+
 def open_loopback(q):
     """擷取系統播放的聲音。先用 PyAudioWPatch，失敗再用 soundcard。"""
     try:
@@ -195,7 +214,11 @@ def open_loopback(q):
         try:
             return _open_loopback_sc(q)
         except Exception as e2:
-            raise RuntimeError(f"系統音訊擷取失敗。\nPyAudioWPatch：{e1}\nsoundcard：{e2}")
+            log(f"soundcard failed: {e2!r}; trying Stereo Mix")
+            try:
+                return _open_stereo_mix(q)
+            except Exception as e3:
+                raise RuntimeError(f"系統音訊擷取失敗。\nPyAudioWPatch：{e1}\nsoundcard：{e2}\n立體聲混音：{e3}")
 
 
 class App:
