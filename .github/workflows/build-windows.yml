@@ -30,8 +30,10 @@ jobs:
           $v = "${{ inputs.release_tag || github.ref_name }}"
           (Get-Content app.py -Encoding UTF8) -replace 'VERSION = "dev"', "VERSION = `"$v`"" | Set-Content app.py -Encoding UTF8
       - name: Pre-download small model
+        shell: pwsh
         run: |
-          python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8', download_root='models')"
+          python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small', local_dir='models/small')"
+          Remove-Item -Recurse -Force models/small/.cache -ErrorAction SilentlyContinue
       - name: Build exe
         run: |
           pyinstaller --noconsole --onedir --name Voice2txt `
