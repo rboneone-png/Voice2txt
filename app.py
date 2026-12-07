@@ -22,6 +22,33 @@ MODELS = ["tiny", "base", "small", "medium"]
 LANGS = {"自動偵測": None, "中文": "zh", "English": "en", "日本語": "ja"}
 
 
+def open_loopback(q):
+    """擷取系統播放的聲音 (WASAPI loopback)，輸出 16k 單聲道 BLOCK 大小區塊。"""
+    import pyaudiowpatch as pa
+    p = pa.PyAudio()
+    dev = p.get_default_wasapi_loopback()
+    rate, ch = int(dev["defaultSampleRate"]), int(dev["maxInputChannels"])
+    state = {"buf": np.zeros(0, dtype=np.float32)}
+
+    def cb(data, frames, t, status):
+        x = np.frombuffer(data, dtype=np.float32).reshape(-1, ch).mean(axis=1)
+        n = int(len(x) * SAMPLE_RATE / rate)
+        x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+        b = np.concatenate([state["buf"], x])
+        while len(b) >= BLOCK:
+            q.put(b[:BLOCK].copy())
+            b = b[BLOCK:]
+        state["buf"] = b
+        return (None, pa.paContinue)
+
+    stream = p.open(format=pa.paFloat32, channels=ch, rate=rate, input=True,
+                    input_device_index=dev["index"], frames_per_buffer=int(rate * 0.03), stream_callback=cb)
+
+    def close():
+        stream.stop_stream(); stream.close(); p.terminate()
+    return close
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -45,6 +72,9 @@ class App:
         self.trad_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(top, text="繁體輸出", variable=self.trad_var).grid(row=0, column=4, padx=4)
 
+        ttk.Label(top, text="來源").grid(row=2, column=0)
+        self.src_var = tk.StringVar(value="麥克風")
+        ttk.Combobox(top, textvariable=self.src_var, values=["麥克風", "系統音訊(YouTube等)"], width=18, state="readonly").grid(row=2, column=1, columnspan=2, sticky="w", padx=4)
         ttk.Label(top, text="麥克風").grid(row=1, column=0, pady=6)
         self.devs = [(i, d["name"]) for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
         self.dev_var = tk.StringVar(value=self.devs[0][1] if self.devs else "")
@@ -116,14 +146,34 @@ class App:
 
         buf, speech, silence = [], False, 0
         pre = []  # 語音前保留少量音訊
+        loop = self.src_var.get().startswith("系統")
+        last = time.time()
+
+        def flush():
+            nonlocal buf, speech, silence
+            audio = np.concatenate(buf)
+            buf, speech, silence = [], False, 0
+            if len(audio) > SAMPLE_RATE * 0.4:
+                self.transcribe(audio, lang, prompt)
+
         try:
-            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, blocksize=BLOCK, dtype="float32", device=idx, callback=cb):
+            if loop:
+                close = open_loopback(self.audio_q)
+            else:
+                stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, blocksize=BLOCK, dtype="float32", device=idx, callback=cb)
+                stream.start()
+                close = lambda: (stream.stop(), stream.close())
+            try:
                 while self.running:
                     try:
                         blk = self.audio_q.get(timeout=0.2)
+                        last = time.time()
                     except queue.Empty:
+                        # 系統音訊靜音時不會有資料，逾時也要斷句
+                        if speech and time.time() - last > 0.8:
+                            flush()
                         continue
-                    loud = float(np.sqrt(np.mean(blk ** 2))) > 0.012
+                    loud = float(np.sqrt(np.mean(blk ** 2))) > (0.004 if loop else 0.012)
                     if loud:
                         if not speech:
                             buf = pre[-8:]
@@ -135,14 +185,12 @@ class App:
                     pre = pre[-8:]
                     if speech:
                         buf.append(blk)
-                        long_enough = len(buf) * BLOCK / SAMPLE_RATE > 25
-                        if silence > 27 or long_enough:  # 約 0.8 秒靜音即斷句
-                            audio = np.concatenate(buf)
-                            buf, speech, silence = [], False, 0
-                            if len(audio) > SAMPLE_RATE * 0.4:
-                                self.transcribe(audio, lang, prompt)
+                        if silence > 27 or len(buf) * BLOCK / SAMPLE_RATE > 25:
+                            flush()
+            finally:
+                close()
         except Exception as e:
-            self.root.after(0, lambda: (messagebox.showerror("麥克風錯誤", str(e)), self.stop()))
+            self.root.after(0, lambda: (messagebox.showerror("音訊錯誤", str(e)), self.stop()))
 
     def transcribe(self, audio, lang, prompt):
         segs, _ = self.model.transcribe(audio, language=lang, initial_prompt=prompt, vad_filter=True, beam_size=1)

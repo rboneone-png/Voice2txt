@@ -24,3 +24,6 @@ Windows 本機麥克風語音轉文字，使用 [faster-whisper](https://github.
 
 ## 打包 exe（選用）
 先執行過 `run.bat`，再執行 `build_exe.bat`。
+
+## 轉錄 YouTube／影片聲音
+「來源」選「系統音訊(YouTube等)」，即可直接擷取電腦播放的聲音，戴耳機也可用，不需麥克風。
