@@ -3,7 +3,14 @@
 Windows 本機麥克風語音轉文字，使用 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)，辨識全程在本機執行，**執行時不需連網**。
 
 ## 免安裝 Python（推薦）
-到 [Releases](../../releases) 下載 `Voice2txt-windows.zip`，解壓縮後雙擊 `Voice2txt\Voice2txt.exe` 即可，已內含 small 模型，**完全離線**。
+到 [Releases](../../releases) 下載：
+1. `Voice2txt-app.zip`（程式，解壓縮）
+2. `Voice2txt-model-small.zip`（模型，只需下載一次；解壓縮後把 `models` 資料夾放進 `Voice2txt` 資料夾）
+3. 雙擊 `Voice2txt\Voice2txt.exe`
+
+模型沒放的話，第一次辨識會自動下載（需連網）。
+
+**更新**：程式內按「檢查更新」，只會下載小的 `Voice2txt.exe`，不必重載模型。
 
 ## 從原始碼執行
 1. 安裝 Python 3.10+（勾選 Add to PATH）
