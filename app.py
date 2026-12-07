@@ -79,6 +79,7 @@ def open_loopback(q):
 
     def close():
         stream.stop_stream(); stream.close(); p.terminate()
+    close.device = dev["name"]
     return close
 
 
@@ -240,6 +241,7 @@ class App:
         try:
             if loop:
                 close = open_loopback(self.audio_q)
+                self.root.after(0, lambda n=close.device: self.status.set(f"擷取：{n}"))
             else:
                 close = open_mic(self.audio_q, idx)
             try:
@@ -254,8 +256,8 @@ class App:
                         continue
                     rms = float(np.sqrt(np.mean(blk ** 2)))
                     # 自動適應環境噪音：噪音底 = 近期最小音量
-                    floor = rms if floor is None else (min(floor * 1.002, rms) if rms < floor else floor * 1.002)
-                    thr = max(0.003, floor * 3)
+                    floor = rms if floor is None else (min(floor, rms) if rms < floor else floor * 1.0002)
+                    thr = min(max(0.003, floor * 3), 0.02)
                     loud = rms > thr
                     nblk += 1
                     if nblk % 5 == 0:
@@ -272,7 +274,7 @@ class App:
                     pre = pre[-8:]
                     if speech:
                         buf.append(blk)
-                        if silence > 27 or len(buf) * BLOCK / SAMPLE_RATE > 25:
+                        if silence > 27 or len(buf) * BLOCK / SAMPLE_RATE > (10 if loop else 25):
                             flush()
             finally:
                 close()
