@@ -1,18 +1,23 @@
 """Voice2txt - 離線麥克風語音轉文字 (Windows)
 使用 faster-whisper 於本機辨識，不需連網（首次需下載模型一次，之後完全離線）。
 """
+import json
 import os
 import queue
 import sys
 import threading
 import time
+import subprocess
 import tkinter as tk
+import urllib.request
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 import sounddevice as sd
 
+VERSION = "dev"
+REPO = "rboneone-png/Voice2txt"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0] if getattr(sys, "frozen", False) else __file__))
 MODEL_DIR = os.path.join(BASE_DIR, "models")
 OUT_DIR = os.path.join(BASE_DIR, "transcripts")
@@ -52,7 +57,7 @@ def open_loopback(q):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Voice2txt 語音轉文字")
+        root.title(f"Voice2txt 語音轉文字 {VERSION}")
         root.geometry("640x520")
         self.audio_q = queue.Queue()
         self.seg_q = queue.Queue()
@@ -85,6 +90,7 @@ class App:
         self.btn = ttk.Button(bar, text="● 開始錄音", command=self.toggle)
         self.btn.pack(side="left")
         ttk.Button(bar, text="另存新檔", command=self.save_as).pack(side="left", padx=6)
+        ttk.Button(bar, text="檢查更新", command=self.check_update).pack(side="left", padx=6)
         ttk.Button(bar, text="清除", command=lambda: self.text.delete("1.0", "end")).pack(side="left")
         self.status = tk.StringVar(value="就緒")
         ttk.Label(bar, textvariable=self.status).pack(side="right")
@@ -122,6 +128,43 @@ class App:
         if p:
             with open(p, "w", encoding="utf-8") as f:
                 f.write(self.text.get("1.0", "end").strip() + "\n")
+
+    # ---------- 更新 ----------
+    def check_update(self):
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo("更新", "原始碼模式請用 git pull 更新。")
+            return
+        self.status.set("檢查更新中…")
+        threading.Thread(target=self._update_worker, daemon=True).start()
+
+    def _update_worker(self):
+        try:
+            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"User-Agent": "Voice2txt"})
+            rel = json.load(urllib.request.urlopen(req, timeout=15))
+            tag = rel["tag_name"].lstrip("v")
+            if tag == VERSION.lstrip("v"):
+                self.root.after(0, lambda: (self.status.set("已是最新版"), messagebox.showinfo("更新", f"目前 {VERSION} 已是最新版。")))
+                return
+            asset = next((a for a in rel["assets"] if a["name"] == "Voice2txt.exe"), None)
+            if not asset:
+                raise RuntimeError("最新版沒有 Voice2txt.exe")
+            ok = []
+            self.root.after(0, lambda: ok.append(messagebox.askyesno("更新", f"發現新版 {tag}（目前 {VERSION}），下載並更新？（{asset['size']//1048576} MB）")))
+            while not ok:
+                time.sleep(0.1)
+            if not ok[0]:
+                self.root.after(0, lambda: self.status.set("已取消更新"))
+                return
+            exe = sys.executable
+            new = exe + ".new"
+            urllib.request.urlretrieve(asset["browser_download_url"], new)
+            bat = os.path.join(BASE_DIR, "update.bat")
+            with open(bat, "w", encoding="utf-8") as f:
+                f.write(f'@echo off\r\ntimeout /t 2 /nobreak >nul\r\nmove /y "{new}" "{exe}"\r\nstart "" "{exe}"\r\ndel "%~f0"\r\n')
+            subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000)
+            self.root.after(0, self.on_close)
+        except Exception as e:
+            self.root.after(0, lambda: (self.status.set("更新失敗"), messagebox.showerror("更新失敗", f"{e}\n（更新需要連網）")))
 
     # ---------- 背景工作 ----------
     def load_model(self, name):
